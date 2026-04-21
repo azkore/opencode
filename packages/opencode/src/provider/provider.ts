@@ -152,6 +152,14 @@ type CustomDep = {
   get: (key: string) => Effect.Effect<string | undefined>
 }
 
+type Alias = {
+  base: string
+  id: string
+  name: string
+  kind?: "anthropic" | "openai"
+  autoload?: boolean
+}
+
 function selectAzureLanguageModel(sdk: any, modelID: string, useChat: boolean) {
   if (useChat && sdk.chat) return sdk.chat(modelID)
   if (sdk.responses) return sdk.responses(modelID)
@@ -166,16 +174,97 @@ function selectBedrockMantleLanguageModel(sdk: BundledSDK, modelID: string) {
   return sdk.responses?.(modelID) ?? sdk.languageModel(modelID)
 }
 
+const openAIResponsesModelLoader: CustomModelLoader = async (
+  sdk: any,
+  modelID: string,
+  _options?: Record<string, any>,
+) => {
+  return sdk.responses(modelID)
+}
+
+const anthropicOptions = {
+  headers: {
+    "anthropic-beta": "interleaved-thinking-2025-05-14,fine-grained-tool-streaming-2025-05-14",
+  },
+}
+
+const aliases: readonly Alias[] = [
+  {
+    base: "github-copilot",
+    id: "github-copilot-enterprise",
+    name: "GitHub Copilot Enterprise",
+  },
+  {
+    base: "openai",
+    id: "openai2",
+    name: "OpenAI 2",
+    kind: "openai",
+    autoload: true,
+  },
+  {
+    base: "anthropic",
+    id: "anthropic2",
+    name: "Anthropic 2",
+    kind: "anthropic",
+    autoload: true,
+  },
+  {
+    base: "anthropic",
+    id: "cliproxy",
+    name: "CLIProxy",
+    kind: "anthropic",
+  },
+  {
+    base: "anthropic",
+    id: "cliproxyapi",
+    name: "CLIProxyAPI",
+    kind: "anthropic",
+  },
+]
+
+function loader(item: Alias): CustomLoader | undefined {
+  if (item.kind === "anthropic") {
+    return () =>
+      Effect.succeed({
+        autoload: item.autoload ?? false,
+        options: anthropicOptions,
+      })
+  }
+
+  if (item.kind === "openai") {
+    return () =>
+      Effect.succeed({
+        autoload: item.autoload ?? false,
+        getModel: openAIResponsesModelLoader,
+        options: {},
+      })
+  }
+}
+
+function apply(db: Record<string, Info>, item: Alias) {
+  const parent = db[item.base]
+  if (!parent) return
+
+  const id = ProviderV2.ID.make(item.id)
+  if (db[id]) return
+
+  db[id] = {
+    ...parent,
+    id,
+    name: item.name,
+    models: mapValues(parent.models, (model) => ({
+      ...model,
+      providerID: id,
+    })),
+  }
+}
+
 function custom(dep: CustomDep): Record<string, CustomLoader> {
   return {
     anthropic: () =>
       Effect.succeed({
         autoload: false,
-        options: {
-          headers: {
-            "anthropic-beta": "interleaved-thinking-2025-05-14,fine-grained-tool-streaming-2025-05-14",
-          },
-        },
+        options: anthropicOptions,
       }),
     opencode: Effect.fnUntraced(function* (input: Info) {
       const env = yield* dep.env()
@@ -203,11 +292,16 @@ function custom(dep: CustomDep): Record<string, CustomLoader> {
     openai: () =>
       Effect.succeed({
         autoload: false,
-        async getModel(sdk: any, modelID: string, _options?: Record<string, any>) {
-          return sdk.responses(modelID)
-        },
+        getModel: openAIResponsesModelLoader,
         options: { headerTimeout: OPENAI_HEADER_TIMEOUT_DEFAULT },
       }),
+    ...Object.fromEntries(
+      aliases.flatMap((item) => {
+        const load = loader(item)
+        if (!load) return []
+        return [[item.id, load] as const]
+      }),
+    ),
     xai: () =>
       Effect.succeed({
         autoload: false,
@@ -1315,6 +1409,8 @@ export const layer = Layer.effect(
 
         log.info("init")
 
+        aliases.forEach((item) => apply(database, item))
+
         function mergeProvider(providerID: ProviderV2.ID, provider: Partial<Info>) {
           const existing = providers[providerID]
           if (existing) {
@@ -1384,12 +1480,24 @@ export const layer = Layer.effect(
           for (const [modelID, model] of Object.entries(provider.models ?? {})) {
             const existingModel = parsed.models[model.id ?? modelID]
             const apiID = model.id ?? existingModel?.api.id ?? modelID
-            const apiNpm =
-              model.provider?.npm ??
-              provider.npm ??
-              existingModel?.api.npm ??
-              modelsDev[providerID]?.npm ??
-              "@ai-sdk/openai-compatible"
+            const apiNpm = iife(() => {
+              const preserveAnthropicSDKForCliproxy =
+                (providerID === "cliproxy" || providerID === "cliproxyapi") &&
+                model.provider?.npm === undefined &&
+                existingModel?.api.npm !== undefined
+
+              if (preserveAnthropicSDKForCliproxy) {
+                return existingModel.api.npm
+              }
+
+              return (
+                model.provider?.npm ??
+                provider.npm ??
+                existingModel?.api.npm ??
+                modelsDev[providerID]?.npm ??
+                "@ai-sdk/openai-compatible"
+              )
+            })
             const name = iife(() => {
               if (model.name) return model.name
               if (model.id && model.id !== modelID) return modelID
