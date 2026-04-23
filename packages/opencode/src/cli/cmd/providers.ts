@@ -24,6 +24,13 @@ const promptValue = <Value>(value: Option.Option<Value>) => {
   return Effect.succeed(value.value)
 }
 
+function findAuthPlugin(hooks: Hooks[], provider: string) {
+  return (
+    hooks.findLast((item) => item.auth?.provider === provider) ??
+    (provider === "openai3" ? hooks.findLast((item) => item.auth?.provider === "openai") : undefined)
+  )
+}
+
 const put = Effect.fn("Cli.providers.put")(function* (key: string, info: Auth.Info) {
   const auth = yield* Auth.Service
   yield* Effect.orDie(auth.set(key, info))
@@ -395,6 +402,7 @@ export const ProvidersLoginCommand = effectCmd({
           hint: {
             opencode: "recommended",
             openai: "ChatGPT Plus/Pro or API key",
+            openai3: "ChatGPT Plus/Pro or API key",
           }[x.id],
         })),
       ),
@@ -425,7 +433,7 @@ export const ProvidersLoginCommand = effectCmd({
       )
     }
 
-    const plugin = hooks.findLast((x) => x.auth?.provider === provider)
+    const plugin = findAuthPlugin(hooks, provider)
     if (plugin && plugin.auth) {
       const handled = yield* handlePluginAuth({ auth: plugin.auth! }, provider, args.method)
       if (handled) return
@@ -439,7 +447,7 @@ export const ProvidersLoginCommand = effectCmd({
         }),
       )).replace(/^@ai-sdk\//, "")
 
-      const customPlugin = hooks.findLast((x) => x.auth?.provider === provider)
+      const customPlugin = findAuthPlugin(hooks, provider)
       if (customPlugin && customPlugin.auth) {
         const handled = yield* handlePluginAuth({ auth: customPlugin.auth! }, provider, args.method)
         if (handled) return

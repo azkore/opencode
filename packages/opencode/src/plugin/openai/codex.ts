@@ -15,6 +15,7 @@ const CODEX_API_ENDPOINT = "https://chatgpt.com/backend-api/codex/responses"
 const OAUTH_PORT = 1455
 const OAUTH_POLLING_SAFETY_MARGIN_MS = 3000
 const ALLOWED_MODELS = new Set(["gpt-5.5", "gpt-5.3-codex-spark", "gpt-5.4", "gpt-5.4-mini"])
+const OPENAI_OAUTH_PROVIDERS = ["openai", "openai3"] as const
 
 interface PkceCodes {
   verifier: string
@@ -351,6 +352,10 @@ function waitForOAuthCallback(pkce: PkceCodes, state: string): Promise<TokenResp
   })
 }
 
+function isOpenAIOAuthProvider(providerID: string) {
+  return OPENAI_OAUTH_PROVIDERS.includes(providerID as (typeof OPENAI_OAUTH_PROVIDERS)[number])
+}
+
 export async function CodexAuthPlugin(input: PluginInput, options: CodexAuthPluginOptions = {}): Promise<Hooks> {
   const issuer = options.issuer ?? ISSUER
   const codexApiEndpoint = options.codexApiEndpoint ?? CODEX_API_ENDPOINT
@@ -401,7 +406,7 @@ export async function CodexAuthPlugin(input: PluginInput, options: CodexAuthPlug
     },
     auth: {
       provider: "openai",
-      async loader(getAuth) {
+      async loader(getAuth, provider) {
         const auth = await getAuth()
         const websocketFetch = options.experimentalWebSockets
           ? OpenAIWebSocketPool.createWebSocketFetch({ httpFetch: fetch })
@@ -447,7 +452,7 @@ export async function CodexAuthPlugin(input: PluginInput, options: CodexAuthPlug
                   .then(async (tokens) => {
                     const accountId = extractAccountId(tokens) || authWithAccount.accountId
                     await input.client.auth.set({
-                      path: { id: "openai" },
+                      path: { id: provider.id },
                       body: {
                         type: "oauth",
                         refresh: tokens.refresh_token,
@@ -629,7 +634,7 @@ export async function CodexAuthPlugin(input: PluginInput, options: CodexAuthPlug
       ],
     },
     "chat.headers": async (input, output) => {
-      if (input.model.providerID !== "openai") return
+      if (!isOpenAIOAuthProvider(input.model.providerID)) return
       output.headers.originator = "opencode"
       output.headers["User-Agent"] = `opencode/${InstallationVersion} (${os.platform()} ${os.release()}; ${os.arch()})`
       output.headers["session-id"] = input.sessionID
@@ -639,7 +644,7 @@ export async function CodexAuthPlugin(input: PluginInput, options: CodexAuthPlug
       if (websocketFetchInstalled && input.agent === "title") output.headers[OpenAIWebSocketPool.TITLE_HEADER] = "true"
     },
     "chat.params": async (input, output) => {
-      if (input.model.providerID !== "openai") return
+      if (!isOpenAIOAuthProvider(input.model.providerID)) return
       // Match codex cli
       output.maxOutputTokens = undefined
     },
