@@ -160,6 +160,11 @@ type Alias = {
   autoload?: boolean
 }
 
+function pluginAuthProviderIDs(providerID: string) {
+  if (providerID === "openai") return [ProviderV2.ID.make("openai"), ProviderV2.ID.make("openai3")]
+  return [ProviderV2.ID.make(providerID)]
+}
+
 function selectAzureLanguageModel(sdk: any, modelID: string, useChat: boolean) {
   if (useChat && sdk.chat) return sdk.chat(modelID)
   if (sdk.responses) return sdk.responses(modelID)
@@ -198,6 +203,13 @@ const aliases: readonly Alias[] = [
     base: "openai",
     id: "openai2",
     name: "OpenAI 2",
+    kind: "openai",
+    autoload: true,
+  },
+  {
+    base: "openai",
+    id: "openai3",
+    name: "OpenAI 3",
     kind: "openai",
     autoload: true,
   },
@@ -1600,22 +1612,22 @@ export const layer = Layer.effect(
         // plugin auth loader - database now has entries for config providers
         for (const plugin of plugins) {
           if (!plugin.auth) continue
-          const providerID = ProviderV2.ID.make(plugin.auth.provider)
-          if (disabled.has(providerID)) continue
-
-          const stored = yield* auth.get(providerID).pipe(Effect.orDie)
-          if (!stored) continue
           if (!plugin.auth.loader) continue
+          for (const providerID of pluginAuthProviderIDs(plugin.auth.provider)) {
+            if (disabled.has(providerID)) continue
+            const data = database[providerID]
+            if (!data) continue
 
-          const options = yield* Effect.promise(() =>
-            plugin.auth!.loader!(
-              () => bridge.promise(auth.get(providerID).pipe(Effect.orDie)) as any,
-              toPublicInfo(database[plugin.auth!.provider]),
-            ),
-          )
-          const opts = options ?? {}
-          const patch: Partial<Info> = providers[providerID] ? { options: opts } : { source: "custom", options: opts }
-          mergeProvider(providerID, patch)
+            const stored = yield* auth.get(providerID).pipe(Effect.orDie)
+            if (!stored) continue
+
+            const options = yield* Effect.promise(() =>
+              plugin.auth!.loader!(() => bridge.promise(auth.get(providerID).pipe(Effect.orDie)) as any, toPublicInfo(data)),
+            )
+            const opts = options ?? {}
+            const patch: Partial<Info> = providers[providerID] ? { options: opts } : { source: "custom", options: opts }
+            mergeProvider(providerID, patch)
+          }
         }
 
         for (const [id, fn] of Object.entries(custom(dep))) {
