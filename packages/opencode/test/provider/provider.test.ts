@@ -145,6 +145,21 @@ it.instance(
   { config: { enabled_providers: ["anthropic"] } },
 )
 
+it.instance("openai3 oauth uses Codex model metadata", () =>
+  Effect.gen(function* () {
+    yield* setProcessEnv(
+      "OPENCODE_AUTH_CONTENT",
+      JSON.stringify({ openai3: { type: "oauth", refresh: "refresh", access: "access", expires: 9999999999 } }),
+    )
+
+    const providers = yield* list
+    const model = providers[ProviderV2.ID.make("openai3")].models[ModelV2.ID.make("gpt-5.5")]
+
+    expect(model.limit).toEqual({ context: 400_000, input: 272_000, output: 128_000 })
+    expect(model.providerID).toBe(ProviderV2.ID.make("openai3"))
+  }),
+)
+
 it.instance(
   "model whitelist filters models for provider",
   Effect.gen(function* () {
