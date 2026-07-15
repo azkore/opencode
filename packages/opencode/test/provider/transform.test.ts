@@ -701,6 +701,28 @@ describe("ProviderTransform.providerOptions", () => {
     })
   })
 
+  test("uses the instance SDK name for openai-compatible provider options", () => {
+    const model = createModel({
+      providerID: "background",
+      providerType: "custom-type",
+      api: { id: "model", url: "https://example.com", npm: "@ai-sdk/openai-compatible" },
+    })
+    expect(ProviderTransform.providerOptions(model, { includeUsage: true })).toEqual({
+      background: { includeUsage: true },
+    })
+  })
+
+  test("uses the provider type for SDKs with hardcoded option keys", () => {
+    const model = createModel({
+      providerID: "background",
+      providerType: "xai",
+      api: { id: "grok", url: "https://example.com", npm: "@ai-sdk/xai" },
+    })
+    expect(ProviderTransform.providerOptions(model, { reasoningEffort: "high" })).toEqual({
+      xai: { reasoningEffort: "high" },
+    })
+  })
+
   test("forces reasoning for custom OpenAI package models with explicit effort", () => {
     const model = createModel({
       providerID: "meta",

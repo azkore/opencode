@@ -149,6 +149,25 @@ describe("plugin.codex", () => {
     await enabled.dispose?.()
   })
 
+  test("applies OpenAI request hooks to a typed instance without replacing its identity", async () => {
+    const hooks = await CodexAuthPlugin({} as never)
+    const input = {
+      sessionID: "ses_instance",
+      agent: "build",
+      model: { providerID: "background", providerType: "openai" },
+      provider: { id: "background", type: "openai" },
+      message: {},
+    } as never
+    const headers = { headers: {} as Record<string, string> }
+    const params = { maxOutputTokens: 32_000 } as never
+
+    await hooks["chat.headers"]!(input, headers)
+    await hooks["chat.params"]!(input, params)
+    expect(headers.headers["session-id"]).toBe("ses_instance")
+    expect((params as { maxOutputTokens?: number }).maxOutputTokens).toBeUndefined()
+    expect((input as { model: { providerID: string } }).model.providerID).toBe("background")
+  })
+
   test("filters unsupported modes and uses Codex context limits for OAuth GPT models", async () => {
     const hooks = await CodexAuthPlugin({} as never)
     const limit = { context: 1_050_000, input: 922_000, output: 128_000 }

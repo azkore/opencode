@@ -31,6 +31,7 @@ import { ModelV2 } from "@opencode-ai/core/model"
 import { ModelStatus } from "./model-status"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { ProviderError } from "./error"
+import * as ProviderInstance from "./instance"
 
 const OPENAI_HEADER_TIMEOUT_DEFAULT = 10_000
 
@@ -149,6 +150,7 @@ type CustomDep = {
   config: () => Effect.Effect<ConfigV1.Info>
   env: () => Effect.Effect<Record<string, string | undefined>>
   get: (key: string) => Effect.Effect<string | undefined>
+  instance?: boolean
 }
 
 function selectAzureLanguageModel(sdk: any, modelID: string, useChat: boolean) {
@@ -310,10 +312,10 @@ function custom(dep: CustomDep): Record<string, CustomLoader> {
       // TODO: Using process.env directly because Env.set only updates a process.env shallow copy,
       // until the scope of the Env API is clarified (test only or runtime?)
       const awsBearerToken = iife(() => {
-        const envToken = process.env.AWS_BEARER_TOKEN_BEDROCK
+        const envToken = dep.instance ? undefined : process.env.AWS_BEARER_TOKEN_BEDROCK
         if (envToken) return envToken
         if (auth?.type === "api") {
-          process.env.AWS_BEARER_TOKEN_BEDROCK = auth.key
+          if (!dep.instance) process.env.AWS_BEARER_TOKEN_BEDROCK = auth.key
           return auth.key
         }
         return undefined
@@ -321,9 +323,9 @@ function custom(dep: CustomDep): Record<string, CustomLoader> {
 
       const awsWebIdentityTokenFile = env["AWS_WEB_IDENTITY_TOKEN_FILE"]
 
-      const containerCreds = Boolean(
-        process.env.AWS_CONTAINER_CREDENTIALS_RELATIVE_URI || process.env.AWS_CONTAINER_CREDENTIALS_FULL_URI,
-      )
+      const containerCreds =
+        !dep.instance &&
+        Boolean(process.env.AWS_CONTAINER_CREDENTIALS_RELATIVE_URI || process.env.AWS_CONTAINER_CREDENTIALS_FULL_URI)
 
       if (
         !profile &&
@@ -570,10 +572,10 @@ function custom(dep: CustomDep): Record<string, CustomLoader> {
       // TODO: Using process.env directly because Env.set only updates a shallow copy (not process.env),
       // until the scope of the Env API is clarified (test only or runtime?)
       const envServiceKey = iife(() => {
-        const envAICoreServiceKey = process.env.AICORE_SERVICE_KEY
+        const envAICoreServiceKey = dep.instance ? undefined : process.env.AICORE_SERVICE_KEY
         if (envAICoreServiceKey) return envAICoreServiceKey
         if (auth?.type === "api") {
-          process.env.AICORE_SERVICE_KEY = auth.key
+          if (!dep.instance) process.env.AICORE_SERVICE_KEY = auth.key
           return auth.key
         }
         return undefined
@@ -1029,6 +1031,7 @@ const ProviderLimit = Schema.Struct({
 export const Model = Schema.Struct({
   id: ModelV2.ID,
   providerID: ProviderV2.ID,
+  providerType: Schema.optional(ProviderV2.ID),
   api: ProviderApiInfo,
   name: Schema.String,
   family: optional(Schema.String),
@@ -1045,6 +1048,7 @@ export type Model = Types.DeepMutable<Schema.Schema.Type<typeof Model>>
 
 export const Info = Schema.Struct({
   id: ProviderV2.ID,
+  type: Schema.optional(ProviderV2.ID),
   name: Schema.String,
   source: Schema.Literals(["env", "config", "custom", "api"]),
   env: Schema.Array(Schema.String),
@@ -1206,6 +1210,7 @@ function fromModelsDevModel(provider: ModelsDev.Provider, model: ModelsDev.Model
   const base: Model = {
     id: ModelV2.ID.make(model.id),
     providerID: ProviderV2.ID.make(provider.id),
+    providerType: ProviderV2.ID.make(provider.id),
     name: model.name,
     family: model.family,
     api: {
@@ -1274,6 +1279,7 @@ export function fromModelsDevProvider(provider: ModelsDev.Provider): Info {
   }
   return {
     id: ProviderV2.ID.make(provider.id),
+    type: ProviderV2.ID.make(provider.id),
     source: "custom",
     name: provider.name,
     env: [...(provider.env ?? [])],
@@ -1374,10 +1380,14 @@ const layer = Layer.effect(
         }
 
         // load plugins first so config() hook runs before reading cfg.provider
-        const plugins = yield* plugin.list()
+        const basePlugins = yield* plugin.list()
 
         // now read config providers - includes any modifications from plugin config() hook
         const configProviders = Object.entries(cfg.provider ?? {})
+        const plugins = ProviderInstance.plugins(basePlugins, cfg.provider)
+        for (const issue of ProviderInstance.seed(database, cfg.provider, toPublicInfo)) {
+          yield* Effect.logWarning("provider instance skipped", issue)
+        }
         const disabled = new Set(cfg.disabled_providers ?? [])
         const enabled = cfg.enabled_providers ? new Set(cfg.enabled_providers) : null
 
@@ -1408,6 +1418,7 @@ const layer = Layer.effect(
                   ...model,
                   id: ModelV2.ID.make(id),
                   providerID,
+                  providerType: ProviderInstance.providerID(provider),
                 },
               ]),
             )
@@ -1417,8 +1428,10 @@ const layer = Layer.effect(
         // extend database from config
         for (const [providerID, provider] of configProviders) {
           const existing = database[providerID]
+          const type = ProviderV2.ID.make(provider.type ?? providerID)
           const parsed: Info = {
             id: ProviderV2.ID.make(providerID),
+            type,
             name: provider.name ?? existing?.name ?? providerID,
             env: provider.env ?? existing?.env ?? [],
             options: mergeDeep(existing?.options ?? {}, provider.options ?? {}),
@@ -1433,7 +1446,7 @@ const layer = Layer.effect(
               model.provider?.npm ??
               provider.npm ??
               existingModel?.api.npm ??
-              modelsDev[providerID]?.npm ??
+              modelsDev[type]?.npm ??
               "@ai-sdk/openai-compatible"
             const name = iife(() => {
               if (model.name) return model.name
@@ -1445,11 +1458,12 @@ const layer = Layer.effect(
               api: {
                 id: apiID,
                 npm: apiNpm,
-                url: model.provider?.api ?? provider?.api ?? existingModel?.api.url ?? modelsDev[providerID]?.api ?? "",
+                url: model.provider?.api ?? provider?.api ?? existingModel?.api.url ?? modelsDev[type]?.api ?? "",
               },
               status: model.status ?? existingModel?.status ?? "active",
               name,
               providerID: ProviderV2.ID.make(providerID),
+              providerType: type,
               capabilities: {
                 temperature: model.temperature ?? existingModel?.capabilities.temperature ?? false,
                 reasoning: model.reasoning ?? existingModel?.capabilities.reasoning ?? false,
@@ -1500,8 +1514,8 @@ const layer = Layer.effect(
             }
             const variants =
               existingModel?.api.npm === parsedModel.api.npm
-                ? (existingModel.variants ?? ProviderTransform.variants(parsedModel))
-                : ProviderTransform.variants(parsedModel)
+                ? (existingModel.variants ?? ProviderTransform.variants(ProviderInstance.model(parsedModel)))
+                : ProviderTransform.variants(ProviderInstance.model(parsedModel))
             const merged = mergeDeep(variants, model.variants ?? {})
             parsedModel.variants = mapValues(
               pickBy(merged, (v) => !v.disabled),
@@ -1547,11 +1561,13 @@ const layer = Layer.effect(
           const stored = yield* auth.get(providerID).pipe(Effect.orDie)
           if (!stored) continue
           if (!plugin.auth.loader) continue
+          const data = database[plugin.auth.provider]
+          if (!data) continue
 
           const options = yield* Effect.promise(() =>
             plugin.auth!.loader!(
               () => bridge.promise(auth.get(providerID).pipe(Effect.orDie)) as any,
-              toPublicInfo(database[plugin.auth!.provider]),
+              toPublicInfo(data),
             ),
           )
           const opts = options ?? {}
@@ -1559,7 +1575,7 @@ const layer = Layer.effect(
           mergeProvider(providerID, patch)
         }
 
-        for (const [id, fn] of Object.entries(custom(dep))) {
+        for (const [id, fn] of Object.entries(ProviderInstance.customLoaders(custom, dep, cfg.provider, database))) {
           const providerID = ProviderV2.ID.make(id)
           if (disabled.has(providerID)) continue
           const data = database[providerID]
@@ -1567,7 +1583,7 @@ const layer = Layer.effect(
             continue
           }
           const result = yield* fn(data)
-          if (result && (result.autoload || providers[providerID])) {
+          if (result && (result.autoload || providers[providerID] || cfg.provider?.[providerID]?.type)) {
             if (result.getModel) modelLoaders[providerID] = result.getModel
             if (result.vars) varsLoaders[providerID] = result.vars
             if (result.discoverModels) discoveryLoaders[providerID] = result.discoverModels
@@ -1600,9 +1616,11 @@ const layer = Layer.effect(
             } catch (e) {}
           })
         }
+        yield* ProviderInstance.discover(discoveryLoaders, providers, cfg.provider, isProviderAllowed)
 
         for (const [id, provider] of Object.entries(providers)) {
           const providerID = ProviderV2.ID.make(id)
+          const providerType = ProviderInstance.providerID(provider)
           if (!isProviderAllowed(providerID)) {
             delete providers[providerID]
             continue
@@ -1616,10 +1634,10 @@ const layer = Layer.effect(
               // These chat aliases are invalid for the special handling in the
               // built-in providers below, but custom providers may support them.
               (modelID === "gpt-5-chat-latest" &&
-                (providerID === ProviderV2.ID.openai ||
-                  providerID === ProviderV2.ID.githubCopilot ||
-                  providerID === ProviderV2.ID.openrouter)) ||
-              (providerID === ProviderV2.ID.openrouter && modelID === "openai/gpt-5-chat")
+                (providerType === ProviderV2.ID.openai ||
+                  providerType === ProviderV2.ID.githubCopilot ||
+                  providerType === ProviderV2.ID.openrouter)) ||
+              (providerType === ProviderV2.ID.openrouter && modelID === "openai/gpt-5-chat")
             )
               delete provider.models[modelID]
             if (model.status === "alpha" && !runtimeFlags.enableExperimentalModels) delete provider.models[modelID]
@@ -1631,7 +1649,7 @@ const layer = Layer.effect(
               delete provider.models[modelID]
 
             if (model.variants === undefined) {
-              model.variants = mapValues(ProviderTransform.variants(model), (v) => v)
+              model.variants = mapValues(ProviderTransform.variants(ProviderInstance.model(model)), (v) => v)
             }
 
             const configVariants = configProvider?.models?.[modelID]?.variants
@@ -1666,10 +1684,11 @@ const layer = Layer.effect(
     async function resolveSDK(model: Model, s: State, envs: Record<string, string | undefined>) {
       try {
         const provider = s.providers[model.providerID]
+        const providerType = ProviderInstance.modelID(model)
         const options = { ...provider.options }
 
         if (
-          model.providerID === "google-vertex" &&
+          providerType === "google-vertex" &&
           model.api.npm === "@ai-sdk/google-vertex/anthropic" &&
           !options.baseURL
         ) {
@@ -1680,7 +1699,7 @@ const layer = Layer.effect(
           if (baseURL) options.baseURL = baseURL
         }
 
-        if (model.providerID === "google-vertex" && !model.api.npm.includes("@ai-sdk/openai-compatible")) {
+        if (providerType === "google-vertex" && !model.api.npm.includes("@ai-sdk/openai-compatible")) {
           delete options.fetch
         }
 
@@ -1819,7 +1838,11 @@ const layer = Layer.effect(
         const current = modelSuggestions(provider, modelID, runtimeFlags.enableExperimentalModels)
         const suggestions = current.length
           ? current
-          : modelSuggestions(s.catalog[providerID], modelID, runtimeFlags.enableExperimentalModels)
+          : modelSuggestions(
+              s.catalog[ProviderInstance.providerID(provider)],
+              modelID,
+              runtimeFlags.enableExperimentalModels,
+            )
         return yield* new ModelNotFoundError({ providerID, modelID, suggestions })
       }
       return info
@@ -1879,8 +1902,9 @@ const layer = Layer.effect(
       }
 
       const s = yield* InstanceState.get(state)
-      const provider = s.providers[providerID]
-      if (!provider) return undefined
+      const source = s.providers[providerID]
+      if (!source) return undefined
+      const provider = ProviderInstance.providerDescriptor(source)
 
       const experimental = yield* plugin.trigger<"experimental.provider.small_model">(
         "experimental.provider.small_model",
@@ -1891,18 +1915,19 @@ const layer = Layer.effect(
         return {
           ...experimental.model,
           id: ModelV2.ID.make(experimental.model.id),
-          providerID: ProviderV2.ID.make(experimental.model.providerID),
+          providerID,
+          providerType: provider.id,
         }
       }
 
       // TODO: Remove these provider-specific assumptions once model syncing reliably reports available deployments.
-      if (providerID === ProviderV2.ID.azure || providerID === ProviderV2.ID.make("azure-cognitive-services")) {
+      if (provider.id === ProviderV2.ID.azure || provider.id === ProviderV2.ID.make("azure-cognitive-services")) {
         return undefined
       }
 
-      const priority = providerID.startsWith("opencode")
+      const priority = provider.id.startsWith("opencode")
         ? ["gpt-nano"]
-        : providerID.startsWith("github-copilot")
+        : provider.id.startsWith("github-copilot")
           ? ["gpt-mini", ...smallModelFamilyPriority]
           : smallModelFamilyPriority
       const models = sortBy(
@@ -1912,7 +1937,7 @@ const layer = Layer.effect(
       )
       for (const family of priority) {
         const candidates = models.filter((model) => model.family === family)
-        if (providerID === ProviderV2.ID.amazonBedrock) {
+        if (provider.id === ProviderV2.ID.amazonBedrock) {
           const crossRegionPrefixes = ["global.", "us.", "eu."]
 
           const globalMatch = candidates.find((model) => model.id.startsWith("global."))

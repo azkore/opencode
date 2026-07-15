@@ -75,6 +75,7 @@ export const Model = Schema.Struct({
 
 export const Info = Schema.Struct({
   api: Schema.optional(Schema.String),
+  type: Schema.optional(Schema.String),
   name: Schema.optional(Schema.String),
   env: Schema.optional(Schema.mutable(Schema.Array(Schema.String))),
   id: Schema.optional(Schema.String),

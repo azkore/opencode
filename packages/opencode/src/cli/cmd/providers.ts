@@ -12,6 +12,7 @@ import os from "os"
 import { Config } from "@/config/config"
 import { Global } from "@opencode-ai/core/global"
 import { Plugin } from "../../plugin"
+import * as ProviderInstance from "@/provider/instance"
 import type { Hooks } from "@opencode-ai/plugin"
 import { Process } from "@/util/process"
 import { errorMessage } from "@/util/error"
@@ -361,12 +362,12 @@ export const ProvidersLoginCommand = effectCmd({
     const disabled = new Set(config.disabled_providers ?? [])
     const enabled = config.enabled_providers ? new Set(config.enabled_providers) : undefined
 
-    const allProviders = yield* modelsDev.get()
+    const allProviders = ProviderInstance.catalog(yield* modelsDev.get(), config.provider)
     const providers: Record<string, (typeof allProviders)[string]> = {}
     for (const [key, value] of Object.entries(allProviders)) {
       if ((enabled ? enabled.has(key) : true) && !disabled.has(key)) providers[key] = value
     }
-    const hooks = yield* pluginSvc.list()
+    const hooks = ProviderInstance.plugins(yield* pluginSvc.list(), config.provider)
 
     const priority: Record<string, number> = {
       opencode: 0,

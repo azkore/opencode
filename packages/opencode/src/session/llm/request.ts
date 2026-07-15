@@ -7,6 +7,7 @@ import { Permission } from "@/permission"
 import type { Agent } from "@/agent/agent"
 import type { MessageV2 } from "../message-v2"
 import type { Provider } from "@/provider/provider"
+import * as ProviderInstance from "@/provider/instance"
 import { ProviderTransform } from "@/provider/transform"
 import { SystemPrompt } from "../system"
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
@@ -54,10 +55,12 @@ const mergeOptions = (target: Record<string, any>, source: Record<string, any> |
   mergeDeep(target, source ?? {}) as Record<string, any>
 
 export const prepare = Effect.fn("LLMRequestPrep.prepare")(function* (input: PrepareInput) {
-  const isOpenaiOauth = input.provider.id === "openai" && input.auth?.type === "oauth"
+  const behaviorModel = ProviderInstance.model(input.model)
+  const behaviorProvider = ProviderInstance.provider(input.provider)
+  const isOpenaiOauth = behaviorProvider.id === "openai" && input.auth?.type === "oauth"
   const system = [
     [
-      ...(input.agent.prompt ? [input.agent.prompt] : SystemPrompt.provider(input.model)),
+      ...(input.agent.prompt ? [input.agent.prompt] : SystemPrompt.provider(behaviorModel)),
       ...input.system,
       ...(input.user.system ? [input.user.system] : []),
     ]
@@ -82,9 +85,9 @@ export const prepare = Effect.fn("LLMRequestPrep.prepare")(function* (input: Pre
       ? input.model.variants[input.user.model.variant]
       : {}
   const base = input.small
-    ? ProviderTransform.smallOptions(input.model)
+    ? ProviderTransform.smallOptions(behaviorModel)
     : ProviderTransform.options({
-        model: input.model,
+        model: behaviorModel,
         sessionID: input.sessionID,
         providerOptions: input.provider.options,
       })
@@ -122,11 +125,11 @@ export const prepare = Effect.fn("LLMRequestPrep.prepare")(function* (input: Pre
     },
     {
       temperature: input.model.capabilities.temperature
-        ? (input.agent.temperature ?? ProviderTransform.temperature(input.model))
+        ? (input.agent.temperature ?? ProviderTransform.temperature(behaviorModel))
         : undefined,
-      topP: input.agent.topP ?? ProviderTransform.topP(input.model),
-      topK: ProviderTransform.topK(input.model),
-      maxOutputTokens: ProviderTransform.maxOutputTokens(input.model, input.flags.outputTokenMax),
+      topP: input.agent.topP ?? ProviderTransform.topP(behaviorModel),
+      topK: ProviderTransform.topK(behaviorModel),
+      maxOutputTokens: ProviderTransform.maxOutputTokens(behaviorModel, input.flags.outputTokenMax),
       options,
     },
   )
@@ -157,7 +160,7 @@ export const prepare = Effect.fn("LLMRequestPrep.prepare")(function* (input: Pre
     for (const key of Object.keys(tools)) tools[key] = { ...tools[key], strict: false }
   }
   if (
-    input.model.providerID.includes("github-copilot") &&
+    behaviorModel.providerID.includes("github-copilot") &&
     Object.keys(tools).length === 0 &&
     hasToolCalls(input.messages)
   ) {
@@ -174,7 +177,7 @@ export const prepare = Effect.fn("LLMRequestPrep.prepare")(function* (input: Pre
     })
   }
 
-  const opencodeProjectID = input.model.providerID.startsWith("opencode")
+  const opencodeProjectID = behaviorModel.providerID.startsWith("opencode")
     ? (yield* InstanceState.context).project.id
     : undefined
 
@@ -185,7 +188,7 @@ export const prepare = Effect.fn("LLMRequestPrep.prepare")(function* (input: Pre
     params,
     messageTransformOptions: options,
     headers: {
-      ...(input.model.providerID.startsWith("opencode")
+      ...(behaviorModel.providerID.startsWith("opencode")
         ? {
             ...(opencodeProjectID ? { "x-opencode-project": opencodeProjectID } : {}),
             "x-opencode-session": input.sessionID,

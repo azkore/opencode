@@ -75,6 +75,7 @@ export interface Interface {
   readonly named: () => Effect.Effect<{ task: TaskDef; read: ReadDef }>
   readonly tools: (model: {
     providerID: ProviderV2.ID
+    providerType?: ProviderV2.ID
     modelID: ModelV2.ID
     agent: Agent.Info
     permission?: PermissionV1.Ruleset
@@ -286,7 +287,10 @@ const layer = Layer.effect(
     const tools: Interface["tools"] = Effect.fn("ToolRegistry.tools")(function* (input) {
       const filtered = (yield* all()).filter((tool) => {
         if (tool.id === WebSearchTool.id) {
-          return webSearchEnabled(input.providerID, { exa: flags.enableExa, parallel: flags.enableParallel })
+          return webSearchEnabled(input.providerType ?? input.providerID, {
+            exa: flags.enableExa,
+            parallel: flags.enableParallel,
+          })
         }
 
         const usePatch =

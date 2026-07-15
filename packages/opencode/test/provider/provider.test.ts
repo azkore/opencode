@@ -153,6 +153,71 @@ it.instance(
 )
 
 it.instance(
+  "typed OpenAI instance inherits behavior and keeps instance identity",
+  Effect.gen(function* () {
+    yield* setProcessEnv("OPENAI_API_KEY", "canonical-key")
+    const providers = yield* list
+    const instanceID = ProviderV2.ID.make("background")
+    const instance = providers[instanceID]
+    const canonical = providers[ProviderV2.ID.openai]
+    const model = Object.values(instance.models)[0]
+
+    expect(instance.type).toBe(ProviderV2.ID.openai)
+    expect(instance.key).toBeUndefined()
+    expect(instance.env).toEqual([])
+    expect(instance.options.apiKey).toBe("background-key")
+    expect(instance.options.headerTimeout).toBe(10_000)
+    expect(canonical.key).toBe("canonical-key")
+    expect(Object.keys(instance.models)).toEqual(Object.keys(canonical.models))
+    expect(model.providerID).toBe(instanceID)
+    expect(model.providerType).toBe(ProviderV2.ID.openai)
+
+    const provider = yield* Provider.Service
+    const language = yield* provider.getLanguage(model)
+    expect((language as unknown as { provider: string }).provider).toBe("background.responses")
+  }),
+  {
+    config: {
+      provider: {
+        background: {
+          type: "openai",
+          options: { apiKey: "background-key", baseURL: "https://background.example/v1" },
+        },
+      },
+    },
+  },
+)
+
+it.instance(
+  "provider instance type is independent from its ID",
+  Effect.gen(function* () {
+    const providers = yield* list
+    const instanceID = ProviderV2.ID.make("background")
+    const instance = providers[instanceID]
+    const model = instance.models["claude-sonnet-4-6"]
+
+    expect(instance.type).toBe(ProviderV2.ID.anthropic)
+    expect(instance.options.apiKey).toBe("background-key")
+    expect(model.providerID).toBe(instanceID)
+    expect(model.providerType).toBe(ProviderV2.ID.anthropic)
+  }),
+  { config: { provider: { background: { type: "anthropic", options: { apiKey: "background-key" } } } } },
+)
+
+it.instance(
+  "typed instance selects a small model without a connected canonical provider",
+  Effect.gen(function* () {
+    const provider = yield* Provider.Service
+    const instanceID = ProviderV2.ID.make("background")
+    const selected = yield* provider.getSmallModel(instanceID)
+    expect(selected).toBeDefined()
+    expect(selected?.providerID).toBe(instanceID)
+    expect(selected?.providerType).toBe(ProviderV2.ID.openai)
+  }),
+  { config: { provider: { background: { type: "openai", options: { apiKey: "background-key" } } } } },
+)
+
+it.instance(
   "model whitelist filters models for provider",
   Effect.gen(function* () {
     yield* setProcessEnv("ANTHROPIC_API_KEY", "test-api-key")

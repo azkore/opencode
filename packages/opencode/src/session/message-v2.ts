@@ -602,7 +602,7 @@ export function latest(msgs: WithParts[]) {
 
 export function fromError(
   e: unknown,
-  ctx: { providerID: ProviderV2.ID; aborted?: boolean },
+  ctx: { providerID: ProviderV2.ID; providerType?: ProviderV2.ID; aborted?: boolean },
 ): NonNullable<Assistant["error"]> {
   switch (true) {
     case e instanceof DOMException && e.name === "AbortError":
@@ -675,7 +675,7 @@ export function fromError(
       ).toObject()
     case APICallError.isInstance(e):
       const parsed = ProviderError.parseAPICallError({
-        providerID: ctx.providerID,
+        providerID: ctx.providerType ?? ctx.providerID,
         error: e,
       })
       if (parsed.type === "context_overflow") {

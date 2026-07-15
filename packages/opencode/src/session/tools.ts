@@ -1,6 +1,7 @@
 import { Agent } from "@/agent/agent"
 import { SessionV1 } from "@opencode-ai/core/v1/session"
 import { Provider } from "@/provider/provider"
+import * as ProviderInstance from "@/provider/instance"
 import { ProviderTransform } from "@/provider/transform"
 import { MCP } from "@/mcp"
 import { McpCatalog } from "@/mcp/catalog"
@@ -48,6 +49,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
   promptOps: TaskPromptOps
 }) {
   const tools: Record<string, AITool> = {}
+  const behaviorModel = ProviderInstance.model(input.model)
   const run = yield* EffectBridge.make()
   const plugin = yield* Plugin.Service
   const permission = yield* Permission.Service
@@ -92,10 +94,11 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
   for (const item of yield* registry.tools({
     modelID: ModelV2.ID.make(input.model.api.id),
     providerID: input.model.providerID,
+    providerType: input.model.providerType,
     agent: input.agent,
     permission: input.session.permission,
   })) {
-    const schema = ProviderTransform.schema(input.model, ToolJsonSchema.fromTool(item))
+    const schema = ProviderTransform.schema(behaviorModel, ToolJsonSchema.fromTool(item))
     tools[item.id] = tool({
       description: item.description,
       inputSchema: jsonSchema(schema),
@@ -141,7 +144,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
       description:
         "Lists resources provided by connected MCP servers. Resources provide context such as files, database schemas, or application-specific information.",
       inputSchema: jsonSchema(
-        ProviderTransform.schema(input.model, {
+        ProviderTransform.schema(behaviorModel, {
           type: "object",
           properties: {
             server: {
@@ -223,7 +226,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
       description:
         "Lists resource templates provided by connected MCP servers. Resource templates are parameterized resources that can be read after filling in their URI template.",
       inputSchema: jsonSchema(
-        ProviderTransform.schema(input.model, {
+        ProviderTransform.schema(behaviorModel, {
           type: "object",
           properties: {
             server: {
@@ -306,7 +309,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
       description:
         "Read a specific resource from an MCP server using the server name and resource URI. The URI is an MCP identifier and does not need to be a file URL.",
       inputSchema: jsonSchema(
-        ProviderTransform.schema(input.model, {
+        ProviderTransform.schema(behaviorModel, {
           type: "object",
           properties: {
             server: {
@@ -393,7 +396,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
     if (!execute) continue
 
     const schema = yield* Effect.promise(() => Promise.resolve(asSchema(item.inputSchema).jsonSchema))
-    const transformed = ProviderTransform.schema(input.model, { ...schema, properties: schema.properties ?? {} })
+    const transformed = ProviderTransform.schema(behaviorModel, { ...schema, properties: schema.properties ?? {} })
     item.inputSchema = jsonSchema(transformed)
     item.execute = (args, opts) =>
       run.promise(

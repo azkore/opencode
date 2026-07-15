@@ -16,7 +16,7 @@ import { Config } from "@/config/config"
 
 const it = testEffect(LayerNode.compile(LayerNode.group([CrossSpawnSpawner.node, FSUtil.node])))
 
-function providerAuthLayer(directory: string, plugins: string[]) {
+function providerAuthLayer(directory: string, plugins: string[], provider?: Record<string, { type: string }>) {
   return LayerNode.compile(ProviderAuth.node, [
     [
       Config.node,
@@ -24,6 +24,7 @@ function providerAuthLayer(directory: string, plugins: string[]) {
         get: () =>
           Effect.succeed({
             plugin: plugins,
+            provider,
             plugin_origins: plugins.map((plugin) => ({
               spec: plugin,
               source: path.join(directory, "opencode.json"),
@@ -38,6 +39,21 @@ function providerAuthLayer(directory: string, plugins: string[]) {
 }
 
 describe("plugin.auth-override", () => {
+  it.instance(
+    "typed provider instance inherits auth methods under its own ID",
+    () =>
+      Effect.gen(function* () {
+        const tmp = yield* TestInstance
+        const methods = yield* ProviderAuth.use
+          .methods()
+          .pipe(Effect.provide(providerAuthLayer(tmp.directory, [], { background: { type: "openai" } })))
+
+        expect(methods[ProviderV2.ID.make("background")]).toEqual(methods[ProviderV2.ID.openai])
+      }),
+    { git: true },
+    30000,
+  )
+
   it.instance(
     "user plugin overrides built-in github-copilot auth",
     () =>

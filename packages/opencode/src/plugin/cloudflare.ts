@@ -1,4 +1,5 @@
 import type { Hooks, PluginInput } from "@opencode-ai/plugin"
+import * as ProviderInstance from "@/provider/instance"
 
 export async function CloudflareWorkersAuthPlugin(_input: PluginInput): Promise<Hooks> {
   const prompts = !process.env.CLOUDFLARE_ACCOUNT_ID
@@ -62,7 +63,7 @@ export async function CloudflareAIGatewayAuthPlugin(_input: PluginInput): Promis
       ],
     },
     "chat.params": async (input, output) => {
-      if (input.model.providerID !== "cloudflare-ai-gateway") return
+      if (ProviderInstance.modelID(input.model) !== "cloudflare-ai-gateway") return
       // The unified gateway routes through @ai-sdk/openai-compatible, which
       // always emits max_tokens. OpenAI reasoning models (gpt-5.x, o-series)
       // reject that field and require max_completion_tokens instead, and the
