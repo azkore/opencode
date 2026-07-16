@@ -34,6 +34,14 @@ import { ProviderError } from "./error"
 import * as ProviderInstance from "./instance"
 
 const OPENAI_HEADER_TIMEOUT_DEFAULT = 10_000
+// Codex route-aware fetches opt out because they apply header timing only to HTTP routes.
+const HEADER_TIMEOUT = Symbol.for("opencode.provider.header-timeout")
+
+export function headerTimeoutForFetch(fetch: unknown, timeout: number | false | undefined) {
+  if (timeout === false) return undefined
+  if (typeof fetch === "function" && (fetch as { [HEADER_TIMEOUT]?: false })[HEADER_TIMEOUT] === false) return undefined
+  return timeout
+}
 
 function wrapSSE(res: Response, ms: number, ctl: AbortController) {
   if (typeof ms !== "number" || ms <= 0) return res
@@ -1749,6 +1757,7 @@ const layer = Layer.effect(
         const customFetch = options["fetch"]
         const chunkTimeout = options["chunkTimeout"]
         const headerTimeout = options["headerTimeout"]
+        delete options["websocketFirstEventTimeout"]
         delete options["chunkTimeout"]
         delete options["headerTimeout"]
 
@@ -1756,7 +1765,7 @@ const layer = Layer.effect(
           const fetchFn = customFetch ?? fetch
           const opts = init ?? {}
           const chunkAbortCtl = typeof chunkTimeout === "number" && chunkTimeout > 0 ? new AbortController() : undefined
-          const headerTimeoutMs = headerTimeout === false ? undefined : headerTimeout
+          const headerTimeoutMs = headerTimeoutForFetch(customFetch, headerTimeout)
           const headerTimeoutCtl = typeof headerTimeoutMs === "number" ? timeoutController(headerTimeoutMs) : undefined
           const signals: AbortSignal[] = []
 
