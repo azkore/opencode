@@ -1559,7 +1559,7 @@ const layer = Layer.effect(
           if (disabled.has(providerID)) continue
 
           const stored = yield* auth.get(providerID).pipe(Effect.orDie)
-          if (!stored) continue
+          if (!stored && !cfg.provider?.[providerID]?.options?.apiKey) continue
           if (!plugin.auth.loader) continue
           const data = database[plugin.auth.provider]
           if (!data) continue
