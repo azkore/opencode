@@ -47,7 +47,7 @@ function instanceAuthHook(input: AuthHook, instanceID: string): AuthHook {
       loader: (
         auth: Parameters<NonNullable<AuthHook["loader"]>>[0],
         item: Parameters<NonNullable<AuthHook["loader"]>>[1],
-      ) => input.loader!(auth, provider(item as never) as never),
+      ) => input.loader!(auth, item),
     }),
     methods: input.methods.map((method) => {
       if (method.type === "oauth") {
@@ -143,7 +143,7 @@ export function plugins(input: Hooks[], config: Config) {
               models: (
                 item: Parameters<NonNullable<typeof providerHook.models>>[0],
                 ctx: Parameters<NonNullable<typeof providerHook.models>>[1],
-              ) => providerHook.models!(provider(item as never) as never, ctx),
+              ) => providerHook.models!(item, ctx),
             }),
           },
         }),

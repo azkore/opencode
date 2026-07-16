@@ -68,6 +68,8 @@ describe("provider instances", () => {
 
   test("decorates provider and auth hooks without changing other hooks", async () => {
     let providerSeen = ""
+    let providerTypeSeen = ""
+    let authProviderSeen = ""
     const hooks: Hooks[] = [
       {
         event: async () => {},
@@ -75,11 +77,16 @@ describe("provider instances", () => {
           id: "openai",
           models: async (provider) => {
             providerSeen = provider.id
+            providerTypeSeen = (provider as typeof provider & { type?: string }).type ?? ""
             return {}
           },
         },
         auth: {
           provider: "openai",
+          loader: async (_auth, provider) => {
+            authProviderSeen = provider.id
+            return {}
+          },
           methods: [
             {
               type: "oauth",
@@ -118,7 +125,22 @@ describe("provider instances", () => {
       } as never,
       {},
     )
-    expect(providerSeen).toBe("openai")
+    expect(providerSeen).toBe("background")
+    expect(providerTypeSeen).toBe("openai")
+
+    await instance.auth!.loader!(
+      async () => ({ type: "oauth", refresh: "refresh", access: "access", expires: 1 }) as never,
+      {
+        id: "background",
+        type: "openai",
+        name: "Background",
+        source: "config",
+        env: [],
+        options: {},
+        models: {},
+      } as never,
+    )
+    expect(authProviderSeen).toBe("background")
 
     const authorized = await instance.auth!.methods[0].authorize!()
     const result = await (authorized as Extract<typeof authorized, { method: "auto" }>).callback()

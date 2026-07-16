@@ -219,6 +219,7 @@ describe("plugin.codex", () => {
       expires: 0,
     }
     const authUpdates: Array<{
+      path: { id: string }
       body: { refresh: string; access: string; expires: number; accountId?: string }
     }> = []
     let resolveRefresh: (() => void) | undefined
@@ -260,7 +261,10 @@ describe("plugin.codex", () => {
       {
         client: {
           auth: {
-            async set(input: { body: { refresh: string; access: string; expires: number; accountId?: string } }) {
+            async set(input: {
+              path: { id: string }
+              body: { refresh: string; access: string; expires: number; accountId?: string }
+            }) {
               authUpdates.push(input)
               auth = {
                 type: "oauth",
@@ -286,7 +290,7 @@ describe("plugin.codex", () => {
         codexApiEndpoint: new URL("/backend-api/codex/responses", server.url).toString(),
       },
     )
-    const loaded = await hooks.auth!.loader!(async () => auth as never, {} as never)
+    const loaded = await hooks.auth!.loader!(async () => auth as never, { id: "openai3" } as never)
 
     const first = loaded.fetch!("https://api.openai.com/v1/responses")
     const second = loaded.fetch!("https://api.openai.com/v1/responses")
@@ -299,6 +303,7 @@ describe("plugin.codex", () => {
 
     expect(refreshRequests).toBe(1)
     expect(authUpdates).toHaveLength(1)
+    expect(authUpdates[0]?.path.id).toBe("openai3")
     expect(authUpdates[0]?.body.refresh).toBe("refresh-new")
     expect(authUpdates[0]?.body.access).toBe("access-new")
     expect(authUpdates[0]?.body.accountId).toBe("acc-123")
@@ -306,6 +311,79 @@ describe("plugin.codex", () => {
       { authorization: "Bearer access-new", accountId: "acc-123" },
       { authorization: "Bearer access-new", accountId: "acc-123" },
     ])
+  })
+
+  test("serializes expired Codex token refreshes across plugin instances", async () => {
+    let auth = {
+      type: "oauth" as const,
+      refresh: "refresh-old",
+      access: "",
+      expires: 0,
+    }
+    const destinations: string[] = []
+    let refreshRequests = 0
+    const apiAuthorizations: Array<string | null> = []
+
+    using server = Bun.serve({
+      port: 0,
+      async fetch(request) {
+        const url = new URL(request.url)
+        if (url.pathname === "/oauth/token") {
+          refreshRequests += 1
+          expect(await request.text()).toContain("refresh_token=refresh-old")
+          await Bun.sleep(25)
+          return Response.json({
+            id_token: createTestJwt({ chatgpt_account_id: "acc-shared" }),
+            access_token: "access-shared",
+            refresh_token: "refresh-shared",
+            expires_in: 3600,
+          })
+        }
+        if (url.pathname === "/backend-api/codex/responses") {
+          apiAuthorizations.push(request.headers.get("authorization"))
+          return new Response("{}", { status: 200 })
+        }
+        return new Response("unexpected request", { status: 500 })
+      },
+    })
+
+    const input = {
+      client: {
+        auth: {
+          async set(update: {
+            path: { id: string }
+            body: { type: "oauth"; refresh: string; access: string; expires: number; accountId?: string }
+          }) {
+            destinations.push(update.path.id)
+            auth = update.body
+          },
+        },
+      } as never,
+      project: {} as never,
+      directory: "",
+      worktree: "",
+      experimental_workspace: { register() {} },
+      serverUrl: new URL("https://example.com"),
+      $: {} as never,
+    }
+    const options = {
+      issuer: server.url.origin,
+      codexApiEndpoint: new URL("/backend-api/codex/responses", server.url).toString(),
+    }
+    const firstHooks = await CodexAuthPlugin(input, options)
+    const secondHooks = await CodexAuthPlugin(input, options)
+    const provider = { id: "openai3" } as never
+    const first = await firstHooks.auth!.loader!(async () => auth as never, provider)
+    const second = await secondHooks.auth!.loader!(async () => auth as never, provider)
+
+    await Promise.all([
+      first.fetch!("https://api.openai.com/v1/responses"),
+      second.fetch!("https://api.openai.com/v1/responses"),
+    ])
+
+    expect(refreshRequests).toBe(1)
+    expect(destinations).toEqual(["openai3"])
+    expect(apiAuthorizations).toEqual(["Bearer access-shared", "Bearer access-shared"])
   })
 })
 

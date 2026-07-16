@@ -6,6 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { createServer } from "http"
 import { OpenAIWebSocketPool } from "./ws-pool"
 import { OauthCallbackPage } from "@opencode-ai/core/oauth/page"
+import { Flock } from "@opencode-ai/core/util/flock"
 import * as ProviderInstance from "@/provider/instance"
 
 const CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
@@ -320,7 +321,7 @@ export async function CodexAuthPlugin(input: PluginInput, options: CodexAuthPlug
     },
     auth: {
       provider: "openai",
-      async loader(getAuth) {
+      async loader(getAuth, provider) {
         const auth = await getAuth()
         const websocketFetch = options.experimentalWebSockets
           ? OpenAIWebSocketPool.createWebSocketFetch({ httpFetch: fetch })
@@ -361,27 +362,36 @@ export async function CodexAuthPlugin(input: PluginInput, options: CodexAuthPlug
 
             if (!currentAuth.access || currentAuth.expires < Date.now()) {
               if (!refreshPromise) {
-                refreshPromise = refreshAccessToken(currentAuth.refresh, issuer)
-                  .then(async (tokens) => {
-                    const accountId = extractAccountId(tokens) || authWithAccount.accountId
-                    await input.client.auth.set({
-                      path: { id: "openai" },
-                      body: {
-                        type: "oauth",
-                        refresh: tokens.refresh_token,
-                        access: tokens.access_token,
-                        expires: Date.now() + (tokens.expires_in ?? 3600) * 1000,
-                        ...(accountId && { accountId }),
-                      },
-                    })
+                refreshPromise = Flock.withLock(`provider-auth-refresh:${provider.id}`, async () => {
+                  const latest = await getAuth()
+                  if (latest.type !== "oauth") throw new Error(`OAuth credentials changed for ${provider.id}`)
+                  if (latest.access && latest.expires >= Date.now()) {
                     return {
-                      access: tokens.access_token,
-                      accountId,
+                      access: latest.access,
+                      accountId: (latest as typeof latest & { accountId?: string }).accountId,
                     }
+                  }
+
+                  const tokens = await refreshAccessToken(latest.refresh, issuer)
+                  const accountId =
+                    extractAccountId(tokens) || (latest as typeof latest & { accountId?: string }).accountId
+                  await input.client.auth.set({
+                    path: { id: provider.id },
+                    body: {
+                      type: "oauth",
+                      refresh: tokens.refresh_token,
+                      access: tokens.access_token,
+                      expires: Date.now() + (tokens.expires_in ?? 3600) * 1000,
+                      ...(accountId && { accountId }),
+                    },
                   })
-                  .finally(() => {
-                    refreshPromise = undefined
-                  })
+                  return {
+                    access: tokens.access_token,
+                    accountId,
+                  }
+                }).finally(() => {
+                  refreshPromise = undefined
+                })
               }
 
               const refreshed = await refreshPromise

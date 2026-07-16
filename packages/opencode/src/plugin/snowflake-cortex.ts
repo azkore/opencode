@@ -283,7 +283,7 @@ export async function SnowflakeCortexAuthPlugin(_input: PluginInput): Promise<Ho
   return {
     auth: {
       provider: "snowflake-cortex",
-      async loader(getAuth, _provider) {
+      async loader(getAuth, provider) {
         let auth = await getAuth()
         if (auth.type !== "oauth") return {}
 
@@ -304,7 +304,7 @@ export async function SnowflakeCortexAuthPlugin(_input: PluginInput): Promise<Ho
             const refreshedExpires = Date.now() + (tokens.expires_in ?? 600) * 1000
             await _input.client.auth
               .set({
-                path: { id: "snowflake-cortex" },
+                path: { id: provider.id },
                 body: {
                   type: "oauth",
                   access: tokens.access_token,
@@ -341,7 +341,7 @@ export async function SnowflakeCortexAuthPlugin(_input: PluginInput): Promise<Ho
                     const refreshedExpires = Date.now() + (tokens.expires_in ?? 600) * 1000
                     await _input.client.auth
                       .set({
-                        path: { id: "snowflake-cortex" },
+                        path: { id: provider.id },
                         body: {
                           type: "oauth",
                           access: tokens.access_token,
