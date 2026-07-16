@@ -4,11 +4,13 @@ import { isRecord } from "@/util/record"
 import { OpenAIWebSocket } from "./ws"
 
 export const TITLE_HEADER = "x-opencode-title"
+export type Fetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
 
 export interface CreateWebSocketFetchOptions {
-  httpFetch?: typeof globalThis.fetch
+  httpFetch?: Fetch
   url?: string
   connectTimeout?: number
+  firstEventTimeout?: number | false
   idleTimeout?: number
   maxConnectionAge?: number
   streamRetries?: number
@@ -24,6 +26,7 @@ interface PoolEntry {
 }
 
 const DEFAULT_CONNECT_TIMEOUT = 15_000
+const DEFAULT_FIRST_EVENT_TIMEOUT = 10_000
 const DEFAULT_IDLE_TIMEOUT = 5 * 60 * 1000
 const DEFAULT_MAX_CONNECTION_AGE = 55 * 60 * 1000
 const CONNECTION_LIMIT_REACHED_CODE = "websocket_connection_limit_reached"
@@ -32,6 +35,8 @@ export function createWebSocketFetch(options?: CreateWebSocketFetchOptions) {
   const httpFetch = options?.httpFetch ?? globalThis.fetch
   const pool = new Map<string, PoolEntry>()
   const connectTimeout = options?.connectTimeout ?? DEFAULT_CONNECT_TIMEOUT
+  const firstEventTimeout =
+    options?.firstEventTimeout === false ? undefined : (options?.firstEventTimeout ?? DEFAULT_FIRST_EVENT_TIMEOUT)
   const idleTimeout = options?.idleTimeout ?? DEFAULT_IDLE_TIMEOUT
   const maxConnectionAge = options?.maxConnectionAge ?? DEFAULT_MAX_CONNECTION_AGE
   const streamRetries = options?.streamRetries ?? 5
@@ -120,7 +125,7 @@ export function createWebSocketFetch(options?: CreateWebSocketFetchOptions) {
         onAbort: (error) => {
           entry.busy = false
           entry.lastUsedAt = Date.now()
-          entry.streamFailures = 0
+          if (OpenAIWebSocket.isAbortError(error)) entry.streamFailures = 0
           invalidate(entry)
           rejectFirstEvent(error)
         },
@@ -130,7 +135,21 @@ export function createWebSocketFetch(options?: CreateWebSocketFetchOptions) {
           throw error
         },
       })
-      const first = await firstEvent
+      const firstEventTimer =
+        typeof firstEventTimeout === "number"
+          ? setTimeout(() => {
+              void response.body
+                ?.cancel(
+                  new ProviderError.ResponseStreamError(
+                    `WebSocket first event timed out after ${firstEventTimeout}ms`,
+                  ),
+                )
+                .catch(() => {})
+            }, firstEventTimeout)
+          : undefined
+      const first = await firstEvent.finally(() => {
+        if (firstEventTimer) clearTimeout(firstEventTimer)
+      })
       if (first !== false) {
         if (first === true || first.status < 200 || first.status > 599) return response
         return new Response(first.body, {

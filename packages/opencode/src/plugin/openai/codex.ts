@@ -6,14 +6,32 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { createServer } from "http"
 import { OpenAIWebSocketPool } from "./ws-pool"
 import { OauthCallbackPage } from "@opencode-ai/core/oauth/page"
+import { ProviderError } from "@/provider/error"
 
 const CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
 const ISSUER = "https://auth.openai.com"
 const CODEX_API_ENDPOINT = "https://chatgpt.com/backend-api/codex/responses"
 const OAUTH_PORT = 1455
 const OAUTH_POLLING_SAFETY_MARGIN_MS = 3000
+const DEFAULT_HTTP_HEADER_TIMEOUT = 10_000
+const DEFAULT_WEBSOCKET_FIRST_EVENT_TIMEOUT = 10_000
+// This adapter applies a fresh header timeout only when it actually uses HTTP.
+const HEADER_TIMEOUT = Symbol.for("opencode.provider.header-timeout")
 const ALLOWED_MODELS = new Set(["gpt-5.5", "gpt-5.3-codex-spark", "gpt-5.4", "gpt-5.4-mini"])
 const DISALLOWED_MODELS = new Set(["gpt-5.5-pro"])
+
+export function fetchWithHeaderTimeout(
+  fetch: OpenAIWebSocketPool.Fetch,
+  input: RequestInfo | URL,
+  init: RequestInit | undefined,
+  timeout: number | false,
+) {
+  if (timeout === false) return fetch(input, init)
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(new ProviderError.HeaderTimeoutError(timeout)), timeout)
+  const signal = init?.signal ? AbortSignal.any([init.signal, controller.signal]) : controller.signal
+  return fetch(input, { ...init, signal }).finally(() => clearTimeout(timer))
+}
 
 interface PkceCodes {
   verifier: string
@@ -319,10 +337,27 @@ export async function CodexAuthPlugin(input: PluginInput, options: CodexAuthPlug
     },
     auth: {
       provider: "openai",
-      async loader(getAuth) {
+      async loader(getAuth, provider) {
         const auth = await getAuth()
+        const providerOptions = provider.options ?? {}
+        const headerTimeout = providerOptions.headerTimeout
+        const httpHeaderTimeout =
+          typeof headerTimeout === "number" || headerTimeout === false ? headerTimeout : DEFAULT_HTTP_HEADER_TIMEOUT
+        const firstEventTimeout = providerOptions.websocketFirstEventTimeout
+        const websocketFirstEventTimeout =
+          typeof firstEventTimeout === "number" || firstEventTimeout === false
+            ? firstEventTimeout
+            : DEFAULT_WEBSOCKET_FIRST_EVENT_TIMEOUT
+        const httpFetch: OpenAIWebSocketPool.Fetch = (requestInput, init) =>
+          fetchWithHeaderTimeout(fetch, requestInput, init, httpHeaderTimeout)
         const websocketFetch = options.experimentalWebSockets
-          ? OpenAIWebSocketPool.createWebSocketFetch({ httpFetch: fetch })
+          ? Object.assign(
+              OpenAIWebSocketPool.createWebSocketFetch({
+                httpFetch,
+                firstEventTimeout: websocketFirstEventTimeout,
+              }),
+              { [HEADER_TIMEOUT]: false },
+            )
           : undefined
         if (websocketFetch) {
           websocketFetches.push(websocketFetch)
@@ -337,7 +372,7 @@ export async function CodexAuthPlugin(input: PluginInput, options: CodexAuthPlug
             }>
           | undefined
 
-        return {
+        const result = {
           apiKey: OAUTH_DUMMY_KEY,
           async fetch(requestInput: RequestInfo | URL, init?: RequestInit) {
             if (init?.headers) {
@@ -422,9 +457,11 @@ export async function CodexAuthPlugin(input: PluginInput, options: CodexAuthPlug
               headers,
             }
             if (websocketFetch && parsed.pathname.endsWith("/responses")) return websocketFetch(url, requestInit)
-            return fetch(url, OpenAIWebSocketPool.withoutInternalHeaders(requestInit))
+            return (websocketFetch ? httpFetch : fetch)(url, OpenAIWebSocketPool.withoutInternalHeaders(requestInit))
           },
         }
+        if (websocketFetch) Object.assign(result.fetch, { [HEADER_TIMEOUT]: false })
+        return result
       },
       methods: [
         {
