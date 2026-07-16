@@ -3,7 +3,8 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { FSUtil } from "@opencode-ai/core/fs-util"
-import { Effect, Layer } from "effect"
+import { EffectFlock } from "@opencode-ai/core/util/effect-flock"
+import { Effect, Function, Layer } from "effect"
 import { Auth } from "../../src/auth"
 import { testEffect } from "../lib/effect"
 
@@ -52,6 +53,12 @@ function authFile() {
 function authService(fsLayer: Layer.Layer<FSUtil.Service>) {
   return Auth.Service.use((auth) => Effect.succeed(auth)).pipe(
     Effect.provide(AppNodeBuilder.build(Auth.node, [[FSUtil.node, fsLayer]])),
+  )
+}
+
+function authServiceWithLock(flockLayer: Layer.Layer<EffectFlock.Service>) {
+  return Auth.Service.use((auth) => Effect.succeed(auth)).pipe(
+    Effect.provide(AppNodeBuilder.build(Auth.node, [[EffectFlock.node, flockLayer]])),
   )
 }
 
@@ -140,4 +147,34 @@ test("serializes concurrent auth file updates across service instances", async (
       expect(() => JSON.parse(file.raw())).not.toThrow()
     }),
   )
+})
+
+test("reads OPENCODE_AUTH_CONTENT without acquiring the auth file lock", async () => {
+  let lockCalls = 0
+  const flockLayer = Layer.succeed(
+    EffectFlock.Service,
+    EffectFlock.Service.of({
+      acquire: () => Effect.void,
+      withLock: Function.dual(
+        (args) => Effect.isEffect(args[0]),
+        <A, E, R>(body: Effect.Effect<A, E, R>) => Effect.sync(() => lockCalls++).pipe(Effect.andThen(body)),
+      ),
+    }),
+  )
+  const previous = process.env.OPENCODE_AUTH_CONTENT
+  process.env.OPENCODE_AUTH_CONTENT = JSON.stringify({ openai: { type: "api", key: "env-key" } })
+
+  try {
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const auth = yield* authServiceWithLock(flockLayer)
+        return yield* auth.all()
+      }),
+    )
+    expect(result).toEqual({ openai: { type: "api", key: "env-key" } })
+    expect(lockCalls).toBe(0)
+  } finally {
+    if (previous === undefined) delete process.env.OPENCODE_AUTH_CONTENT
+    else process.env.OPENCODE_AUTH_CONTENT = previous
+  }
 })

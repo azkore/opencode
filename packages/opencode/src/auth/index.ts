@@ -58,19 +58,29 @@ const layer = Layer.effect(
     const flock = yield* EffectFlock.Service
     const decode = Schema.decodeUnknownOption(Info)
 
-    const read = Effect.fn("Auth.read")(function* () {
+    function readContent() {
       if (process.env.OPENCODE_AUTH_CONTENT) {
         try {
-          return JSON.parse(process.env.OPENCODE_AUTH_CONTENT)
+          return JSON.parse(process.env.OPENCODE_AUTH_CONTENT) as Record<string, Info>
         } catch (err) {}
       }
+    }
 
+    const readFile = Effect.fn("Auth.readFile")(function* () {
       const data = (yield* fsys.readJson(file).pipe(Effect.orElseSucceed(() => ({})))) as Record<string, unknown>
       return Record.filterMap(data, (value) => Result.fromOption(decode(value), () => undefined))
     })
 
+    const read = Effect.fn("Auth.read")(function* () {
+      const content = readContent()
+      if (content !== undefined) return content
+      return yield* readFile()
+    })
+
     const all = Effect.fn("Auth.all")(function* () {
-      return yield* read().pipe(flock.withLock(lockKey), Effect.mapError(fail("Failed to read auth data")))
+      const content = readContent()
+      if (content !== undefined) return content
+      return yield* readFile().pipe(flock.withLock(lockKey), Effect.mapError(fail("Failed to read auth data")))
     })
 
     const get = Effect.fn("Auth.get")(function* (providerID: string) {
